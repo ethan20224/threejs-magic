@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>harness-demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14161a; overflow: hidden; }
+  canvas { display: block; }
+  #debug { position: fixed; left: 8px; top: 8px; margin: 0; padding: 6px 8px; pointer-events: none;
+           font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #d6ecd8; background: rgba(0,0,0,.6); }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+// Demonstrates the threejs-magic harness contract. The scene is deliberately plain.
+//   ?cam=<name>    named camera preset (hero | wide | detail | top)
+//   ?freeze=1      freeze time at t=0;  ?t=12 freezes at 12 s.  Same URL, same frame.
+//   ?debug=1       on-screen fps / frame ms / draw calls / triangles / pixel ratio
+//   ?err=1|2       test hooks: 1 throws an uncaught error, 2 logs console.error
+//   window.__shot  { ready, stats() } is what scripts/shoot.mjs waits on and reads
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const q = new URLSearchParams(location.search);
+const on = (k) => q.has(k) && !['0', 'false'].includes(q.get(k));   // ?debug and ?debug=1 are on, ?debug=0 is off
+const PRESETS = {                                   // metres; floor is y = 0
+  hero:   { pos: [4.2, 2.1, 5.4],  target: [0, 0.8, 0],  fov: 32 },
+  wide:   { pos: [9, 3.4, 11],     target: [0, 0.7, 0],  fov: 40 },
+  detail: { pos: [1.5, 1.45, 2.3], target: [0, 1.15, 0], fov: 28 },
+  top:    { pos: [0, 10, 2.5],     target: [0, 0, 0],    fov: 35 },
+};
+const camName = q.get('cam') || 'hero';
+if (!PRESETS[camName]) console.error(`unknown cam "${camName}"; known: ${Object.keys(PRESETS).join(', ')}`);
+const preset = PRESETS[camName] ?? PRESETS.hero;
+const frozen = on('freeze') || q.has('t');
+const tFrozen = Number(q.get('t') ?? 0);
+
+// Renderer: sRGB output, a real tone mapper, shadows, MSAA, capped pixel ratio.
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;       // PCFSoftShadowMap was removed
+renderer.info.autoReset = false;                    // reset by hand once per frame (matters with several passes)
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14161a);
+scene.fog = new THREE.Fog(0x14161a, 10, 42);        // fades the floor edge into the backdrop
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.5;
+
+const camera = new THREE.PerspectiveCamera(preset.fov, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(...preset.pos);
+camera.lookAt(...preset.target);
+
+const sun = new THREE.DirectionalLight(0xfff0dc, 3.2);   // one dominant key; the environment is the fill
+sun.position.set(5, 8, 4);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 1, far: 20 });
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.02;
+scene.add(sun);
+
+const mesh = (geo, mat, x, y, z) => {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  scene.add(m);
+  return m;
+};
+mesh(new THREE.CircleGeometry(60, 64).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x77736c, roughness: 0.85 }), 0, 0, 0);
+mesh(new RoundedBoxGeometry(1.4, 0.7, 1.4, 4, 0.05), new THREE.MeshStandardMaterial({ color: 0xb8b3a8, roughness: 0.6 }), 0, 0.35, 0);
+mesh(new THREE.SphereGeometry(0.45, 64, 32), new THREE.MeshStandardMaterial({ color: 0xd0d3d8, metalness: 1, roughness: 0.22 }), 0, 1.15, 0);
+const knot = mesh(new THREE.TorusKnotGeometry(0.38, 0.13, 160, 24),
+  new THREE.MeshPhysicalMaterial({ color: 0x8c2a22, roughness: 0.45, clearcoat: 1, clearcoatRoughness: 0.12 }), -1.9, 0.62, 0.4);
+const boxMat = new THREE.MeshStandardMaterial({ color: 0x3f6b8c, roughness: 0.7 });
+[[1.7, 0.25, 0.9, 0.5], [2.1, 0.2, -0.2, 0.4], [1.5, 0.2, -0.9, 0.4]].forEach(([x, h, z, s], i) =>
+  mesh(new RoundedBoxGeometry(s, h * 2, s, 3, 0.03), boxMat, x, h, z).rotation.y = 0.3 * i);
+
+// Contract: frame stats from renderer.info, snapshotted right after each render.
+const dts = [];
+let snap = { calls: 0, triangles: 0 };
+const avg = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : 0);
+window.__shot = {
+  ready: false,
+  stats: () => {
+    const frameMs = avg(dts);
+    return { fps: frameMs ? 1000 / frameMs : 0, frameMs, calls: snap.calls, triangles: snap.triangles, pixelRatio: renderer.getPixelRatio() };
+  },
+};
+
+const dbg = on('debug') ? Object.assign(document.createElement('pre'), { id: 'debug' }) : null;
+if (dbg) document.body.appendChild(dbg);
+
+let prev = null, frameNo = 0, lastDbg = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (prev !== null) { dts.push(now - prev); if (dts.length > 60) dts.shift(); }
+  prev = now;
+  knot.rotation.y = 0.4 * (frozen ? tFrozen : now / 1000);
+  renderer.info.reset();
+  renderer.render(scene, camera);
+  snap = { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles };
+  if (++frameNo === 3) window.__shot.ready = true;   // three real frames after shaders are compiled
+  if (dbg && now - lastDbg > 250) {
+    lastDbg = now;
+    const s = window.__shot.stats();
+    dbg.textContent = `fps ${s.fps.toFixed(1)}   frame ${s.frameMs.toFixed(1)} ms\ncalls ${s.calls}   tris ${s.triangles.toLocaleString()}\npixelRatio ${s.pixelRatio}   cam ${camName}${frozen ? '   frozen' : ''}`;
+  }
+}
+addEventListener('resize', () => {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+});
+
+if (q.get('err') === '2') console.error('demo: deliberate console.error (?err=2)');
+if (q.get('err') === '1') setTimeout(() => { throw new Error('demo: deliberate uncaught error (?err=1)'); }, 200);
+
+await renderer.compileAsync(scene, camera);          // no first-sight shader hitch, and no half-built first frame
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
